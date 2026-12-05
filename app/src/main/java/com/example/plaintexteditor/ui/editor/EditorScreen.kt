@@ -307,10 +307,15 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                 }
                 if (checkDraft) {
                     val draft = app.draftStore.read(path).getOrNull()
-                    if (draft != null && draft != content.text) {
-                        // 有草稿就直接用草稿（不再弹窗）：这是“未保存也能随时离开”的保障。
-                        // 空字符串也算有效草稿 —— 用户可能把内容全删了。
-                        editorText = draft
+                    if (draft != null) {
+                        if (draft == content.text) {
+                            // 草稿和文件内容一模一样，说明它是上次保存后留下的旧副本，清掉
+                            app.draftStore.delete(path)
+                        } else {
+                            // 有草稿就直接用草稿（不再弹窗）：这是“未保存也能随时离开”的保障。
+                            // 空字符串也算有效草稿 —— 用户可能把内容全删了。
+                            editorText = draft
+                        }
                     }
                 }
             },
@@ -471,6 +476,8 @@ fun EditorScreen(modifier: Modifier = Modifier) {
         val path = openFilePath ?: return@LaunchedEffect
         if (editorText == savedText) return@LaunchedEffect
         delay(1_200)
+        // 延迟期间用户可能已经点了保存，这时不要再补一份旧草稿
+        if (editorText == savedText) return@LaunchedEffect
         app.draftStore.save(path, editorText)
         refreshDraftPaths()
     }
