@@ -1,34 +1,51 @@
 package com.example.plaintexteditor.ui.editor
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
 import com.example.plaintexteditor.R
 
 /**
  * 顶部栏：左边菜单按钮，中间标题，右边“保存 / 查找 / 更多”。
- * 标题显示当前打开的文件名（没打开文件时显示应用名）；
- * 有未保存的修改时，文件名后面会带一个“*”。
+ *
+ * 没有用 Material 的 TopAppBar：它的默认高度是 64dp，上下空白偏多。
+ * 这里改成 48dp 的自定义一行，状态栏高度单独留出来，整体更紧凑。
+ *
+ * 标题前有未保存修改时显示一个主题色的“*”。星号放在最前面，
+ * 文件名再长、尾部被省略，星号也不会消失。
  *
  * @param title 中间显示的文字（文件名或应用名）
  * @param isModified 当前文件是否有未保存的修改
@@ -41,7 +58,6 @@ import com.example.plaintexteditor.R
  * @param canShare 当前是否有文件可以分享
  * @param onShare 点“分享当前文件”时调用
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorTopBar(
     title: String,
@@ -60,94 +76,137 @@ fun EditorTopBar(
     modifier: Modifier = Modifier,
 ) {
     var moreMenuOpen by remember { mutableStateOf(false) }
+    val accentColor = MaterialTheme.colorScheme.primary
 
-    CenterAlignedTopAppBar(
-        modifier = modifier,
-        title = {
-            // 星号放在最前面：文件名再长，被省略的也只是名字尾部，星号不会消失
-            Text(
-                text = if (isModified) "* $title" else title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        navigationIcon = {
-            IconButton(onClick = onMenuClick) {
-                Icon(
-                    imageVector = Icons.Filled.Menu,
-                    contentDescription = stringResource(R.string.action_open_drawer),
-                )
-            }
-        },
-        actions = {
-            TextButton(
-                onClick = onSaveClick,
-                enabled = canSave,
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(text = stringResource(R.string.action_save))
-            }
-            IconButton(onClick = onFindClick) {
-                Icon(
-                    imageVector = Icons.Filled.Search,
-                    contentDescription = stringResource(R.string.action_find),
-                )
-            }
-            // “更多”菜单：目前放编码 / 换行符切换
-            Box {
-                IconButton(onClick = { moreMenuOpen = true }) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = stringResource(R.string.action_more),
-                    )
-                }
-                DropdownMenu(
-                    expanded = moreMenuOpen,
-                    onDismissRequest = { moreMenuOpen = false },
+                IconButton(
+                    onClick = onMenuClick,
+                    modifier = Modifier.size(44.dp),
                 ) {
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(R.string.action_switch_encoding)) },
-                        onClick = {
-                            moreMenuOpen = false
-                            onSwitchEncoding()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(R.string.action_switch_line_ending)) },
-                        onClick = {
-                            moreMenuOpen = false
-                            onSwitchLineEnding()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(R.string.action_toggle_current_line)) },
-                        trailingIcon = {
-                            if (showCurrentLine) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                )
-                            }
-                        },
-                        // 故意不关菜单：勾选状态变了能立刻看到
-                        onClick = onToggleCurrentLine,
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(R.string.action_share)) },
-                        enabled = canShare,
-                        onClick = {
-                            moreMenuOpen = false
-                            onShare()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(R.string.settings_title) + "…") },
-                        onClick = {
-                            moreMenuOpen = false
-                            onOpenSettings()
-                        },
+                    Icon(
+                        imageVector = Icons.Filled.Menu,
+                        contentDescription = stringResource(R.string.action_open_drawer),
                     )
                 }
+
+                Text(
+                    text = buildAnnotatedString {
+                        if (isModified) {
+                            withStyle(
+                                SpanStyle(
+                                    color = accentColor,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                            ) {
+                                append("* ")
+                            }
+                        }
+                        append(title)
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 2.dp),
+                )
+
+                IconButton(
+                    onClick = onSaveClick,
+                    enabled = canSave,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Done,
+                        contentDescription = stringResource(R.string.action_save),
+                    )
+                }
+
+                IconButton(
+                    onClick = onFindClick,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = stringResource(R.string.action_find),
+                    )
+                }
+
+                // “更多”菜单：编码 / 换行符 / 行号 / 分享 / 设置
+                Box {
+                    IconButton(
+                        onClick = { moreMenuOpen = true },
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = stringResource(R.string.action_more),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = moreMenuOpen,
+                        onDismissRequest = { moreMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(text = stringResource(R.string.action_switch_encoding)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                onSwitchEncoding()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(text = stringResource(R.string.action_switch_line_ending)) },
+                            onClick = {
+                                moreMenuOpen = false
+                                onSwitchLineEnding()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(text = stringResource(R.string.action_toggle_current_line)) },
+                            trailingIcon = {
+                                if (showCurrentLine) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                    )
+                                }
+                            },
+                            // 故意不关菜单：勾选状态变了能立刻看到
+                            onClick = onToggleCurrentLine,
+                        )
+                        DropdownMenuItem(
+                            text = { Text(text = stringResource(R.string.action_share)) },
+                            enabled = canShare,
+                            onClick = {
+                                moreMenuOpen = false
+                                onShare()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(text = stringResource(R.string.settings_title) + "…") },
+                            onClick = {
+                                moreMenuOpen = false
+                                onOpenSettings()
+                            },
+                        )
+                    }
+                }
             }
-        },
-    )
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            )
+        }
+    }
 }

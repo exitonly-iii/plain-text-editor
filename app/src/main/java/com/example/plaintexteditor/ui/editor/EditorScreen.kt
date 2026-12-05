@@ -1,6 +1,8 @@
 package com.example.plaintexteditor.ui.editor
 
 import android.app.Activity
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -23,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -47,6 +50,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.plaintexteditor.PlainTextEditorApp
 import com.example.plaintexteditor.R
 import com.example.plaintexteditor.data.text.LineEnding
@@ -172,6 +177,8 @@ fun EditorScreen(modifier: Modifier = Modifier) {
     val cursorHolder = remember { CursorHolder() }
     var backArmed by remember { mutableStateOf(false) }
     var pendingRemoveWorkspace by remember { mutableStateOf<FileItem?>(null) }
+    // 所有存在未保存草稿的路径：工作区里用 * 标出来
+    var draftPaths by remember { mutableStateOf(emptySet<String>()) }
 
     val isModified = openFilePath != null && editorText != savedText
     val fileName = openFilePath?.substringAfterLast('/')
@@ -199,11 +206,48 @@ fun EditorScreen(modifier: Modifier = Modifier) {
         String.format(Locale.getDefault(), failureFormat, detail ?: unknownError)
 
     val showMessage: (String) -> Unit = { message ->
-        scope.launch { snackbarHostState.showSnackbar(message) }
+        // Short 只有约 2 秒，比默认的 4 秒短；样式在 SnackbarHost 里也压小了
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Short,
+            )
+        }
+    }
+
+    suspend fun refreshDraftPaths() {
+        draftPaths = app.draftStore.listPaths().getOrDefault(emptySet())
+    }
+
+    /** 收起键盘：打开侧边栏、关闭查找面板时用，避免输入法挡着界面 */
+    fun hideKeyboard() {
+        val activity = context as? Activity ?: return
+        val manager = context.getSystemService(Context.INPUT_METHOD_SERVICE)
+            as? InputMethodManager ?: return
+        val windowToken = activity.currentFocus?.windowToken
+            ?: activity.window?.decorView?.windowToken
+        if (windowToken != null) {
+            manager.hideSoftInputFromWindow(windowToken, 0)
+        }
     }
 
     fun closeApp() {
         (context as? Activity)?.finish()
+    }
+
+    // 启动时把“哪些文件有草稿”读出来，工作区才能显示 *
+    LaunchedEffect(Unit) { refreshDraftPaths() }
+
+    // 切到后台 / 锁屏时再存一份草稿，避免进程被系统回收时丢掉刚输入的内容
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        val path = openFilePath
+        if (path != null && editorText != savedText) {
+            val content = editorText
+            scope.launch {
+                app.draftStore.save(path, content)
+                refreshDraftPaths()
+            }
+        }
     }
 
     // ---------------- 打开 / 保存 ----------------
@@ -221,6 +265,7 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                 onSuccess = { index ->
                     largeFileIndex = index
                     openFilePath = path
+                    selectionRequest = null
                     largeMatches = emptyList()
                     matches = emptyList()
                     currentMatchIndex = -1
@@ -232,6 +277,7 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                 },
                 onFailure = { showMessage(failureText(it.message)) },
             )
+            refreshDraftPaths()
             isLoadingFile = false
             return
         }
@@ -248,6 +294,7 @@ fun EditorScreen(modifier: Modifier = Modifier) {
         app.fileRepository.readTextFile(path, overrideEncoding).fold(
             onSuccess = { content ->
                 openFilePath = path
+                selectionRequest = null
                 // 空文件用“设置里的默认编码 / 默认换行符”，非空文件保持它自己的格式
                 if (content.text.isEmpty() && overrideEncoding == null) {
                     editorText = ""
@@ -260,14 +307,16 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                 }
                 if (checkDraft) {
                     val draft = app.draftStore.read(path).getOrNull()
-                    if (!draft.isNullOrEmpty() && draft != content.text) {
-                        // 有草稿就直接用草稿（不再弹窗）：这是“未保存也能随时离开”的保障
+                    if (draft != null && draft != content.text) {
+                        // 有草稿就直接用草稿（不再弹窗）：这是“未保存也能随时离开”的保障。
+                        // 空字符串也算有效草稿 —— 用户可能把内容全删了。
                         editorText = draft
                     }
                 }
             },
             onFailure = { showMessage(failureText(it.message)) },
         )
+        refreshDraftPaths()
         isLoadingFile = false
     }
 
@@ -284,7 +333,10 @@ fun EditorScreen(modifier: Modifier = Modifier) {
         val currentPath = openFilePath
         if (currentPath != null && editorText != savedText) {
             val content = editorText
-            scope.launch { app.draftStore.save(currentPath, content) }
+            scope.launch {
+                app.draftStore.save(currentPath, content)
+                refreshDraftPaths()
+            }
         }
         loadFile(path)
     }
@@ -296,6 +348,7 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                 savedText = content
                 // 保存成功，草稿就没用了
                 app.draftStore.delete(path)
+                refreshDraftPaths()
                 true
             },
             onFailure = {
@@ -310,13 +363,42 @@ fun EditorScreen(modifier: Modifier = Modifier) {
         scope.launch { writeCurrent(path, content) }
     }
 
-    /** 工作区里改名后，同步正在编辑的路径 */
+    /** 工作区里改名后，同步正在编辑的路径，并把草稿一起搬到新路径 */
     fun onPathRenamed(oldPath: String, newPath: String) {
-        val current = openFilePath ?: return
-        openFilePath = when {
-            current == oldPath -> newPath
-            current.startsWith(oldPath + "/") -> newPath + current.removePrefix(oldPath)
-            else -> current
+        val current = openFilePath
+        if (current != null) {
+            openFilePath = when {
+                current == oldPath -> newPath
+                current.startsWith(oldPath + "/") -> newPath + current.removePrefix(oldPath)
+                else -> current
+            }
+        }
+        scope.launch {
+            app.draftStore.migrate(oldPath, newPath)
+            refreshDraftPaths()
+        }
+    }
+
+    /** 工作区里删除文件后：如果删的正是当前文件，就关掉编辑区，并清掉相关草稿 */
+    fun onPathDeleted(path: String) {
+        val current = openFilePath
+        val affectsCurrent = current != null &&
+            (current == path || current.startsWith(path + "/"))
+        if (affectsCurrent) {
+            openFilePath = null
+            editorText = ""
+            savedText = ""
+            largeFileIndex = null
+            largeMatches = emptyList()
+            matches = emptyList()
+            currentMatchIndex = -1
+            searchStatus = null
+            totalLines = null
+            currentLine = null
+        }
+        scope.launch {
+            app.draftStore.deleteUnder(path)
+            refreshDraftPaths()
         }
     }
 
@@ -380,7 +462,17 @@ fun EditorScreen(modifier: Modifier = Modifier) {
             val path = openFilePath ?: break
             if (editorText == savedText) break
             app.draftStore.save(path, editorText)
+            refreshDraftPaths()
         }
+    }
+
+    // 停手 1.2 秒就补一份草稿：比“固定 10 秒”更不容易丢刚写的内容
+    LaunchedEffect(openFilePath, editorText, savedText) {
+        val path = openFilePath ?: return@LaunchedEffect
+        if (editorText == savedText) return@LaunchedEffect
+        delay(1_200)
+        app.draftStore.save(path, editorText)
+        refreshDraftPaths()
     }
 
     // ---------------- 查找替换 ----------------
@@ -647,21 +739,42 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                 showFileBrowser = false
                 requestOpenFile(item.path)
             },
+            onPathRenamed = { oldPath, newPath -> onPathRenamed(oldPath, newPath) },
+            onPathDeleted = { path -> onPathDeleted(path) },
             modifier = modifier,
         )
         return
     }
 
-    // 返回键：不再弹窗，未保存的内容写进草稿；连按两次才退出
+    // 返回键：先关查找面板 / 侧边栏；都没有时，未保存的内容写进草稿，连按两次才退出
     BackHandler(enabled = true) {
-        val path = openFilePath
-        if (path != null && editorText != savedText) {
-            val content = editorText
-            scope.launch { app.draftStore.save(path, content) }
+        if (showFindPanel) {
+            showFindPanel = false
+            hideKeyboard()
+            return@BackHandler
         }
+        if (drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+            return@BackHandler
+        }
+
+        val path = openFilePath
+        val content = editorText
+        val needsDraft = path != null && content != savedText
         if (backArmed) {
-            closeApp()
+            scope.launch {
+                if (needsDraft && path != null) {
+                    app.draftStore.save(path, content)
+                }
+                closeApp()
+            }
         } else {
+            if (needsDraft && path != null) {
+                scope.launch {
+                    app.draftStore.save(path, content)
+                    refreshDraftPaths()
+                }
+            }
             backArmed = true
             showMessage(msgPressBackAgain)
         }
@@ -685,6 +798,7 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                 workspaceStore = app.workspaceStore,
                 refreshKey = treeRefreshKey,
                 dirtyPath = if (isModified) openFilePath else null,
+                draftPaths = draftPaths,
                 onBrowsePrivateDirectoryClick = {
                     scope.launch { drawerState.close() }
                     showFileBrowser = true
@@ -704,6 +818,7 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                 },
                 onRemoveWorkspace = { item -> requestRemoveWorkspace(item) },
                 onPathRenamed = { oldPath, newPath -> onPathRenamed(oldPath, newPath) },
+                onPathDeleted = { path -> onPathDeleted(path) },
             )
         },
     ) {
@@ -716,9 +831,16 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                     title = fileName ?: stringResource(R.string.app_name),
                     isModified = isModified,
                     canSave = openFilePath != null && isModified && !isLargeMode,
-                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onMenuClick = {
+                        // 打开侧边栏前先收起键盘：否则键盘会盖住侧边栏下半部分
+                        hideKeyboard()
+                        scope.launch { drawerState.open() }
+                    },
                     onSaveClick = { saveFile() },
-                    onFindClick = { showFindPanel = !showFindPanel },
+                    onFindClick = {
+                        showFindPanel = !showFindPanel
+                        if (!showFindPanel) hideKeyboard()
+                    },
                     onSwitchEncoding = { showEncodingSheet = true },
                     onSwitchLineEnding = { showLineEndingSheet = true },
                     showCurrentLine = showCurrentLine,
@@ -762,16 +884,20 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                         contentAlignment = Alignment.Center,
                     ) {
                         Surface(
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.inverseSurface,
-                            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            ),
                         ) {
                             Text(
                                 text = data.visuals.message,
                                 style = MaterialTheme.typography.bodySmall,
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                             )
                         }
                     }
@@ -816,6 +942,7 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                             text = editorText,
                             onTextChange = { editorText = it },
                             modifier = Modifier.fillMaxSize(),
+                            documentKey = openFilePath,
                             selectionRequest = selectionRequest,
                             onCursorOffsetChanged = { offset -> cursorHolder.offset = offset },
                             fontSizeSp = fontSizeSp.toFloat(),
@@ -879,7 +1006,10 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                         onNext = { findNext() },
                         onReplace = { replaceCurrent() },
                         onReplaceAll = { confirmReplaceAll = true },
-                        onClose = { showFindPanel = false },
+                        onClose = {
+                            showFindPanel = false
+                            hideKeyboard()
+                        },
                     )
                 }
             }
@@ -965,8 +1095,13 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                         val path = openFilePath
                         val content = editorText
                         scope.launch {
-                            if (path != null) writeCurrent(path, content)
-                            removeWorkspace(item)
+                            val saved = if (path != null) {
+                                writeCurrent(path, content)
+                            } else {
+                                true
+                            }
+                            // 保存失败就不要把工作区移掉，避免内容两头落空
+                            if (saved) removeWorkspace(item)
                         }
                     },
                 ) {
@@ -977,9 +1112,9 @@ fun EditorScreen(modifier: Modifier = Modifier) {
                 TextButton(
                     onClick = {
                         pendingRemoveWorkspace = null
-                        val path = openFilePath
                         scope.launch {
-                            if (path != null) app.draftStore.delete(path)
+                            app.draftStore.deleteUnder(item.path)
+                            refreshDraftPaths()
                             removeWorkspace(item)
                         }
                     },

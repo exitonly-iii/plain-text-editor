@@ -30,8 +30,8 @@ android {
         targetSdk = 36
 
         // 应用版本号（发新版时 versionCode 加 1，versionName 同步更新）
-        versionCode = 12
-        versionName = "1.1.1"
+        versionCode = 13
+        versionName = "1.2.0"
     }
 
     signingConfigs {
@@ -98,6 +98,7 @@ dependencies {
     // AndroidX 基础库
     implementation(libs.core.ktx)
     implementation(libs.lifecycle.runtime.ktx)
+    implementation(libs.lifecycle.runtime.compose)
 
     // Activity + Compose 的桥梁（setContent、enableEdgeToEdge）
     implementation(libs.activity.compose)

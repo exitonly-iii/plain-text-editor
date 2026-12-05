@@ -104,6 +104,8 @@ fun FileBrowserScreen(
     onClose: () -> Unit,
     onFileClick: (FileItem) -> Unit,
     modifier: Modifier = Modifier,
+    onPathRenamed: (String, String) -> Unit = { _, _ -> },
+    onPathDeleted: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -188,7 +190,11 @@ fun FileBrowserScreen(
                 return@launch
             }
             result.fold(
-                onSuccess = {
+                onSuccess = { renamed ->
+                    if (state.kind == NameDialogKind.RENAME && state.item != null) {
+                        // 正在编辑这个文件的话，顶栏标题 / 后续保存都要用新路径
+                        onPathRenamed(state.item.path, renamed.path)
+                    }
                     reload()
                     toast(
                         when (state.kind) {
@@ -206,6 +212,7 @@ fun FileBrowserScreen(
         scope.launch {
             repository.delete(item.path).fold(
                 onSuccess = {
+                    onPathDeleted(item.path)
                     reload()
                     toast(msgDeleted)
                 },
@@ -235,7 +242,10 @@ fun FileBrowserScreen(
                 PickerKind.MOVE -> repository.move(target.item.path, destinationParent)
             }
             result.fold(
-                onSuccess = {
+                onSuccess = { moved ->
+                    if (target.kind == PickerKind.MOVE) {
+                        onPathRenamed(target.item.path, moved.path)
+                    }
                     reload()
                     toast(if (target.kind == PickerKind.COPY) msgCopied else msgMoved)
                 },

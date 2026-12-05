@@ -66,9 +66,11 @@ import kotlinx.coroutines.launch
  * @param onFileClick 点文件时调用（把路径交给编辑区）
  * @param onMessage 显示一条提示（由外面的 Snackbar 负责显示）
  * @param onTreeChanged 做完重命名/删除这类操作后调用，用来触发刷新
- * @param dirtyPath 当前有未保存修改的文件路径（在它所在的行后面显示 *）
+ * @param dirtyPath 当前正在编辑且有未保存修改的文件路径（在它所在的行后面显示 *）
+ * @param draftPaths 所有存在未保存草稿的文件路径（工作区里也会显示 *）
  * @param onRemoveWorkspace 请求把某个工作区移出（由外面决定要不要先提示保存）
  * @param onPathRenamed 某个文件/文件夹改完名后通知外面（用来更新正在编辑的路径）
+ * @param onPathDeleted 某个文件/文件夹被删除后通知外面（用来清理草稿 / 关闭正在编辑的文件）
  */
 @Composable
 fun WorkspaceListContent(
@@ -80,8 +82,10 @@ fun WorkspaceListContent(
     onMessage: (String) -> Unit,
     onTreeChanged: () -> Unit,
     dirtyPath: String?,
+    draftPaths: Set<String>,
     onRemoveWorkspace: (FileItem) -> Unit,
     onPathRenamed: (String, String) -> Unit,
+    onPathDeleted: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -141,6 +145,7 @@ fun WorkspaceListContent(
                     onFileClick = onFileClick,
                     onLongClick = { actionTarget = it },
                     dirtyPath = dirtyPath,
+                    draftPaths = draftPaths,
                 )
             }
         }
@@ -182,18 +187,27 @@ fun WorkspaceListContent(
                 scope.launch {
                     repository.rename(item.path, newName).fold(
                         onSuccess = { renamed ->
-                            // 改的是工作区根目录时，工作区记录里的路径也要跟着改
-                            if (workspaces.any { it.path == item.path }) {
-                                workspaceStore.remove(item.path)
-                                workspaceStore.add(
-                                    renamed.path,
-                                    if (renamed.isDirectory) {
-                                        WorkspaceType.DIRECTORY
-                                    } else {
-                                        WorkspaceType.FILE
-                                    },
-                                )
+                            // 工作区列表里的路径要原子地跟着改：
+                            // 否则侧边栏会继续显示旧名字，甚至下一次点击直接“找不到”。
+                            val workspaceResult = workspaceStore.renamePaths(
+                                oldPath = item.path,
+                                newPath = renamed.path,
+                            )
+                            workspaceResult.onFailure {
+                                onMessage(failureText(it.message))
                             }
+
+                            // 已经展开的文件夹路径也要跟着改，否则展开状态会丢
+                            expandedPaths = expandedPaths.map { path ->
+                                when {
+                                    path == item.path -> renamed.path
+                                    path.startsWith(item.path + "/") ->
+                                        renamed.path + path.removePrefix(item.path)
+
+                                    else -> path
+                                }
+                            }.toSet()
+
                             onPathRenamed(item.path, renamed.path)
                             onMessage(msgRenamed)
                             onTreeChanged()
@@ -215,6 +229,14 @@ fun WorkspaceListContent(
                 scope.launch {
                     repository.delete(item.path).fold(
                         onSuccess = {
+                            // 删除的是工作区本身（或包含工作区）时，工作区记录也一起清掉
+                            workspaceStore.removeUnder(item.path).onFailure {
+                                onMessage(failureText(it.message))
+                            }
+                            expandedPaths = expandedPaths.filterNot {
+                                it == item.path || it.startsWith(item.path + "/")
+                            }.toSet()
+                            onPathDeleted(item.path)
                             onMessage(msgDeleted)
                             onTreeChanged()
                         },
@@ -241,12 +263,17 @@ private fun WorkspaceNode(
     onFileClick: (FileItem) -> Unit,
     onLongClick: (FileItem) -> Unit,
     dirtyPath: String?,
+    draftPaths: Set<String>,
 ) {
     val expanded = item.isDirectory && item.path in expandedPaths
-    val isDirty = dirtyPath != null && (
+    val dirtyByEditor = dirtyPath != null && (
         dirtyPath == item.path ||
             (item.isDirectory && dirtyPath.startsWith(item.path + "/"))
         )
+    val dirtyByDraft = draftPaths.any { path ->
+        path == item.path || (item.isDirectory && path.startsWith(item.path + "/"))
+    }
+    val isDirty = dirtyByEditor || dirtyByDraft
 
     TreeRow(
         item = item,
@@ -315,6 +342,7 @@ private fun WorkspaceNode(
                     onFileClick = onFileClick,
                     onLongClick = onLongClick,
                     dirtyPath = dirtyPath,
+                    draftPaths = draftPaths,
                 )
             }
         }

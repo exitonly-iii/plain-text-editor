@@ -30,9 +30,12 @@ class PlainTextEditorApp : Application() {
         WorkspaceStore(context = this)
     }
 
-    /** 草稿存储：把“还没保存的内容”临时写进私有缓存目录的 drafts 子里 */
+    /** 草稿存储：把“还没保存的内容”写进私有目录的 drafts 子里（不放在缓存目录，避免被系统清理） */
     val draftStore: DraftStore by lazy {
-        DraftStore(draftDirectory = File(cacheDir, "drafts"))
+        DraftStore(
+            draftDirectory = File(filesDir, "drafts"),
+            legacyDirectory = File(cacheDir, "drafts"),
+        )
     }
 
     /** 应用设置：当前行号开关、大文件阈值等 */

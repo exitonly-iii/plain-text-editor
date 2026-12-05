@@ -74,6 +74,54 @@ class WorkspaceStore(
         Unit
     }
 
+    /**
+     * 文件 / 文件夹改名后，原子地更新工作区里记录的路径。
+     * 一次 DataStore edit 完成，避免“先删后加”中间闪一下或丢失条目。
+     */
+    suspend fun renamePaths(oldPath: String, newPath: String): Result<Unit> = io {
+        val oldPrefix = normalizePath(oldPath)
+        val newPrefix = normalizePath(newPath)
+        if (oldPrefix.isEmpty() || oldPrefix == newPrefix) {
+            return@io
+        }
+        context.workspaceDataStore.edit { prefs ->
+            val current = decode(prefs[KEY].orEmpty())
+            val updated = current.map { item ->
+                val path = when {
+                    item.path == oldPrefix -> newPrefix
+                    item.path.startsWith("$oldPrefix/") ->
+                        newPrefix + item.path.removePrefix(oldPrefix)
+
+                    else -> item.path
+                }
+                if (path == item.path) item else WorkspaceItem.fromPath(path, item.type)
+            }.distinctBy { it.path }
+            prefs[KEY] = encode(updated)
+        }
+        Unit
+    }
+
+    /**
+     * 删除文件 / 文件夹后，把对应的工作区条目一起移除。
+     * 只删除路径等于目标、或位于目标文件夹内部的工作区，不会误删别的。
+     */
+    suspend fun removeUnder(path: String): Result<Unit> = io {
+        val target = normalizePath(path)
+        if (target.isEmpty()) {
+            return@io
+        }
+        context.workspaceDataStore.edit { prefs ->
+            val current = decode(prefs[KEY].orEmpty())
+            val remaining = current.filterNot {
+                it.path == target || it.path.startsWith("$target/")
+            }
+            if (remaining.size != current.size) {
+                prefs[KEY] = encode(remaining)
+            }
+        }
+        Unit
+    }
+
     /** 清空工作区列表。 */
     suspend fun clear(): Result<Unit> = io {
         context.workspaceDataStore.edit { prefs -> prefs.remove(KEY) }

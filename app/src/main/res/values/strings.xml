@@ -105,6 +105,7 @@
     <string name="action_find_next">下一个</string>
     <string name="action_replace">替换</string>
     <string name="action_replace_all">全部替换</string>
+    <string name="action_replace_all_short">全部</string>
     <string name="option_regex">正则</string>
     <string name="option_case_sensitive">大小写</string>
     <string name="option_whole_word">全词</string>
