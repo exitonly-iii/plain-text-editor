@@ -30,8 +30,8 @@ android {
         targetSdk = 36
 
         // 应用版本号（发新版时 versionCode 加 1，versionName 同步更新）
-        versionCode = 13
-        versionName = "1.2.0"
+        versionCode = 14
+        versionName = "1.2.1"
     }
 
     signingConfigs {

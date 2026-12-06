@@ -23,7 +23,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 
 /**
- * 只为了能在光标移动时通知外面；其它行为和普通 EditText 完全一样。
+ * 只为了能在光标移动时通知外面；其它行为和普這 EditText 完全一样。
  *
  * 这里还做了两件和“手感”有关的小事：
  * 1. 光标/选区一变就把当前偏移告诉上层（用来算行号）；
@@ -179,6 +179,9 @@ fun PlainTextEditor(
                 isVerticalScrollBarEnabled = true
                 scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
                 overScrollMode = View.OVER_SCROLL_ALWAYS
+                // 关键：允许文字画进底部的空白 padding 里。
+                // 否则 padding 会把可视文字区裁成“上面窄窄几条”，下面全空。
+                clipToPadding = false
 
                 // 不要输入法进入横屏全屏编辑模式（那会盖住编辑器自己的顶栏）
                 imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
@@ -278,7 +281,7 @@ fun PlainTextEditor(
                 val start = request.start.coerceIn(0, length)
                 val end = request.end.coerceIn(0, length)
                 editText.requestFocus()
-                editText.setSelection(minOf(start, end), maxOf(start, end))
+                editxt.setSelection(minOf(start, end), maxOf(start, end))
                 editText.post { editText.scrollToOffset(end) }
             }
         },
