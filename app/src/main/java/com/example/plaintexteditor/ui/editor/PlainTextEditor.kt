@@ -281,7 +281,7 @@ fun PlainTextEditor(
                 val start = request.start.coerceIn(0, length)
                 val end = request.end.coerceIn(0, length)
                 editText.requestFocus()
-                editxt.setSelection(minOf(start, end), maxOf(start, end))
+                editText.setSelection(minOf(start, end), maxOf(start, end))
                 editText.post { editText.scrollToOffset(end) }
             }
         },
