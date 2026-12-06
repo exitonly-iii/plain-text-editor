@@ -23,7 +23,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 
 /**
- * 只为了能在光标移动时通知外面；其它行为和普這 EditText 完全一样。
+ * 只为了能在光标移动时通知外面；其它行为和普通 EditText 完全一样。
  *
  * 这里还做了两件和“手感”有关的小事：
  * 1. 光标/选区一变就把当前偏移告诉上层（用来算行号）；
