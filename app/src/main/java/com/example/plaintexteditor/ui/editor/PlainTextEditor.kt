@@ -11,9 +11,14 @@ import android.view.ActionMode
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,18 +26,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.abs
 
 /**
  * 只为了能在光标移动时通知外面；其它行为和普通 EditText 完全一样。
  *
- * 这里还做了两件和“手感”有关的小事：
- * 1. 光标/选区一变就把当前偏移告诉上层（用来算行号）；
- * 2. 立刻把光标滚进可视区域。输入法把光标移到屏幕外时，不用等系统慢慢滚。
+ * 光标/选区一变就通知上层（用来算行号），并请外层 ScrollView 把光标滚进可视区域。
  */
 private class CursorTrackingEditText(context: Context) : EditText(context) {
 
     /** 光标（选区起点）变化时回调，参数是字符偏移量 */
     var onCursorMoved: ((Int) -> Unit)? = null
+
+    /** 光标变化后请求滚动，参数是字符偏移量 */
+    var onCursorNeedsScroll: ((Int) -> Unit)? = null
 
     /** 当前打开的是哪个文件。换文件时上层用它决定要不要把光标归零 */
     var documentKey: String? = null
@@ -40,15 +47,86 @@ private class CursorTrackingEditText(context: Context) : EditText(context) {
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
         onCursorMoved?.invoke(selectionStart)
-        post { scrollToOffset(selectionEnd) }
+        onCursorNeedsScroll?.invoke(selectionEnd)
     }
 
-    /** 把指定偏移滚进可视区域（光标跟随用） */
-    fun scrollToOffset(offset: Int) {
-        if (offset >= 0 && offset <= text.length) {
-            bringPointIntoView(offset)
-        }
+    /** 主动请求把当前光标滚进可视区域 */
+    fun notifyCursorNeedsScroll() {
+        onCursorNeedsScroll?.invoke(selectionEnd)
     }
+}
+
+/**
+ * 编辑区的滚动容器。
+ *
+ * EditText 自己会请求父容器“不要拦截触摸”（为了处理选区），
+ * 这会让上下拖动很难滚动。这里在“没有选区”时忽略这个请求，
+ * 让垂直拖动优先滚动；一旦已经选中文字，仍把控制权交回 EditText。
+ */
+private class EditorScrollView(context: Context) : ScrollView(context) {
+
+    var editorView: EditText? = null
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        val selecting = editorView?.hasSelection() == true
+        super.requestDisallowInterceptTouchEvent(
+            if (selecting) disallowIntercept else false,
+        )
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                dragging = false
+                // 新手势开始前清掉上一次的“不要拦截”，否则会一直滚不动
+                super.requestDisallowInterceptTouchEvent(false)
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val dx = abs(ev.x - downX)
+                val dy = abs(ev.y - downY)
+                if (!dragging && dy > touchSlop && dy > dx) {
+                    dragging = true
+                }
+                if (dragging) return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+        }
+        return super.onInterceptTouchEvent(ev)
+    }
+}
+
+/** 让某个字符偏移所在的行滚进可视区域（滚动由外层 ScrollView 负责） */
+private fun ensureOffsetVisible(scrollView: ScrollView, editText: EditText, offset: Int) {
+    val layout = editText.layout ?: return
+    val viewHeight = scrollView.height
+    if (viewHeight <= 0) return
+
+    val safeOffset = offset.coerceIn(0, editText.text.length)
+    val line = layout.getLineForOffset(safeOffset)
+    val lineTop = editText.paddingTop + layout.getLineTop(line)
+    val lineBottom = editText.paddingTop + layout.getLineBottom(line)
+    val margin = (editText.lineHeight * 1.5f).toInt()
+
+    val visibleTop = scrollView.scrollY
+    val visibleBottom = visibleTop + viewHeight
+    val target = when {
+        lineTop < visibleTop + margin -> lineTop - margin
+        lineBottom > visibleBottom - margin -> lineBottom - viewHeight + margin
+        else -> return
+    }
+
+    val contentHeight = scrollView.getChildAt(0)?.height ?: 0
+    val maxScroll = (contentHeight - viewHeight).coerceAtLeast(0)
+    scrollView.scrollTo(0, target.coerceIn(0, maxScroll))
 }
 
 /** 长按菜单里不想要的项：系统/输入法塞进来的「AI 帮写」「分享」 */
@@ -124,12 +202,12 @@ data class SelectionRequest(
 /**
  * 编辑区（真正的文本输入控件）。
  *
- * 这里不再用 ScrollView 包 EditText，而是让 EditText 自己滚动：
- * - 手指在文字上上下拖，滚的是文本自己，不会被外层 ScrollView 抢来抢去；
- * - 光标移动、输入法方向键移动时，TextView 会立刻把光标带进可视区域；
- * - 右侧有系统原生的滚动条；
- * - 编辑区底部留出约 0.9 屏高的空白 padding（不是空行），
- *   所以内容写满屏幕后仍能继续往上拉，把光标停在屏幕上半部分。
+ * 结构是：ScrollView → [EditText, 空白尾巴]
+ * - 文字在 EditText 里，高度随内容增长，自身不滚动；
+ * - 后面跟一个约 0.9 屏高的空白 View：内容满屏后还能继续往上拉，
+ *   光标可以停在屏幕上半部分，而多出来的只是空白，不会产生新行；
+ * - 外层 ScrollView 负责滚动，右侧也有原生滚动条；
+ * - 光标移动、输入法方向键移动时，外层会立刻把光标所在行滚进可视区域。
  *
  * @param text 当前文本（由上层保存，控件只负责显示和回调）
  * @param onTextChange 用户每打一个字都会回调一次，把最新文本交回上层
@@ -161,7 +239,7 @@ fun PlainTextEditor(
             val horizontalPadding = (16 * density).toInt()
             val verticalPadding = (12 * density).toInt()
 
-            CursorTrackingEditText(context).apply {
+            val editText = CursorTrackingEditText(context).apply {
                 onCursorMoved = { offset -> currentOnCursorMoved(offset) }
 
                 // 去掉 EditText 自带的背景（那是一条下划线）
@@ -174,14 +252,10 @@ fun PlainTextEditor(
                     InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 setSingleLine(false)
 
-                // 文字自动换行；纵向由这个控件自己滚动
+                // 文字自动换行；纵向滚动交给外层 ScrollView，控件自身不滚动
                 setHorizontallyScrolling(false)
-                isVerticalScrollBarEnabled = true
-                scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
-                overScrollMode = View.OVER_SCROLL_ALWAYS
-                // 关键：允许文字画进底部的空白 padding 里。
-                // 否则 padding 会把可视文字区裁成“上面窄窄几条”，下面全空。
-                clipToPadding = false
+                isVerticalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
 
                 // 不要输入法进入横屏全屏编辑模式（那会盖住编辑器自己的顶栏）
                 imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or
@@ -216,31 +290,70 @@ fun PlainTextEditor(
 
                     override fun afterTextChanged(s: Editable?) {
                         currentOnTextChange(s?.toString().orEmpty())
-                        // 打完一行 / 换行后马上把光标滚进可视区域，避免“先卡一下再滚”
-                        post { scrollToOffset(selectionEnd) }
+                        // 打完一行 / 换行后马上请求滚动，避免“先卡一下再滚”
+                        post { notifyCursorNeedsScroll() }
                     }
                 })
+            }
 
-                // 底部留白跟着可视高度走（约 0.9 屏）：内容满屏后还能继续往上拉，
-                // 光标可以停在屏幕上半部分，而多出来的只是空白，不会产生新行。
+            val footer = View(context)
+
+            // ScrollView 只能有一个直接子视图，所以中间放一个竖直线性布局
+            val content = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(
+                    editText,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+                addView(
+                    footer,
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0),
+                )
+            }
+
+            val scrollView = EditorScrollView(context).apply {
+                isFillViewport = true
+                isSmoothScrollingEnabled = true
+                isVerticalScrollBarEnabled = true
+                scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
+                overScrollMode = View.OVER_SCROLL_ALWAYS
+                editorView = editText
+                addView(
+                    content,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
+                )
+
+                // 空白尾巴的高度跟着可视区域走（约 0.9 屏）
                 addOnLayoutChangeListener { view, _, top, _, bottom, _, _, _, _ ->
                     val height = bottom - top
                     if (height > 0) {
                         val target = (height * 0.9f).toInt()
-                        if (view.paddingBottom != target) {
-                            view.setPadding(
-                                view.paddingLeft,
-                                view.paddingTop,
-                                view.paddingRight,
-                                target,
-                            )
-                            post { scrollToOffset(selectionEnd) }
+                        val params = footer.layoutParams
+                        if (params != null && params.height != target) {
+                            params.height = target
+                            footer.layoutParams = params
+                            post { editText.notifyCursorNeedsScroll() }
                         }
                     }
                 }
             }
+
+            editText.onCursorNeedsScroll = { offset ->
+                scrollView.post { ensureOffsetVisible(scrollView, editText, offset) }
+            }
+
+            scrollView
         },
-        update = { editText ->
+        update = { scrollView ->
+            val container = scrollView.getChildAt(0) as? LinearLayout ?: return@AndroidView
+            val editText = container.getChildAt(0) as? CursorTrackingEditText ?: return@AndroidView
+
             // 主题换了颜色也要跟着换
             if (editText.currentTextColor != currentTextColor) {
                 editText.setTextColor(currentTextColor)
@@ -266,10 +379,10 @@ fun PlainTextEditor(
                 editText.setText(text)
                 val target = if (keyChanged) 0 else oldSelection.coerceIn(0, text.length)
                 editText.setSelection(target)
-                editText.post { editText.scrollToOffset(target) }
+                editText.post { ensureOffsetVisible(scrollView, editText, target) }
             } else if (keyChanged) {
                 editText.setSelection(0)
-                editText.scrollTo(0, 0)
+                scrollView.scrollTo(0, 0)
             }
 
             // 上层要求“把光标 / 选区放到这里”（查找跳转、替换后定位）。
@@ -282,7 +395,7 @@ fun PlainTextEditor(
                 val end = request.end.coerceIn(0, length)
                 editText.requestFocus()
                 editText.setSelection(minOf(start, end), maxOf(start, end))
-                editText.post { editText.scrollToOffset(end) }
+                editText.post { ensureOffsetVisible(scrollView, editText, end) }
             }
         },
     )
